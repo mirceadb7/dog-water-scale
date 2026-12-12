@@ -1,0 +1,254 @@
+esphome:
+  name: dog-water-scale
+  friendly_name: "Dog Water Scale"
+  on_boot:
+    priority: -100
+    then:
+      # 5s = 5 esantioane, cat fereastra medianei. Fara asta LED-urile raman
+      # ambele stinse si bowl_empty ramane 'unknown' pana la prima tranzitie reala.
+      - delay: 5s
+      - lambda: |-
+          if (!id(bowl_calibrated)) return;
+          float w = id(water_weight).state;
+          if (std::isnan(w)) return;
+          bool now = w < id(empty_threshold).state;
+          id(bowl_is_empty) = now;
+          id(bowl_empty).publish_state(now);
+          if (now) { id(led_red).turn_on();  id(led_blue).turn_off(); }
+          else     { id(led_red).turn_off(); id(led_blue).turn_on();  }
+
+esp32:
+  board: esp32-s3-devkitc-1
+  framework:
+    type: arduino
+
+logger:
+
+preferences:
+  flash_write_interval: 10s
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: none
+  reboot_timeout: 0s
+  ap:
+    ssid: "Dog-Water-Scale-Fallback"
+    password: !secret ap_password
+
+captive_portal:
+
+api:
+  reboot_timeout: 0s
+  encryption:
+    key: !secret dog_water_scale_api_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+i2c:
+  sda: GPIO2
+  scl: GPIO1
+  scan: true
+  id: bus_a
+
+i2c_device:
+  id: scales_unit
+  address: 0x26
+  i2c_id: bus_a
+
+globals:
+  # ADC-ul brut al bolului gol. Singura referinta. Traieste in NVS-ul ESP32,
+  # nu in RAM-ul unitatii, deci supravietuieste penei de curent.
+  - id: empty_bowl_adc
+    type: int
+    restore_value: yes
+    initial_value: '0'
+
+  - id: bowl_calibrated
+    type: bool
+    restore_value: yes
+    initial_value: 'false'
+
+  # GAP = counts ADC / gram, citit din flash-ul unitatii (0x40).
+  - id: scale_gap
+    type: float
+    restore_value: no
+    initial_value: '0.0'
+
+  - id: bowl_is_empty
+    type: bool
+    restore_value: no
+    initial_value: 'true'
+
+  - id: i2c_ok
+    type: bool
+    restore_value: no
+    initial_value: 'true'
+
+output:
+  - platform: gpio
+    pin: GPIO8
+    id: led_red
+
+  - platform: gpio
+    pin: GPIO7
+    id: led_blue
+
+sensor:
+  # ADC brut (0x00) nu e afectat de tare-ul volatil al unitatii si nici de
+  # butonul fizic de pe unit. Referinta bolului gol sta in NVS-ul ESP32.
+  - platform: template
+    name: "Water Weight"
+    id: water_weight
+    unit_of_measurement: "g"
+    device_class: weight
+    state_class: measurement
+    accuracy_decimals: 0
+    icon: "mdi:water"
+    update_interval: 1s
+    filters:
+      - median:
+          window_size: 5
+          send_every: 1
+          send_first_at: 1
+    lambda: |-
+      if (id(scale_gap) == 0.0f) {
+        uint8_t g[4];
+        if (id(scales_unit).read_bytes(0x40, g, 4)) {
+          float tmp; memcpy(&tmp, g, 4);
+          if (!std::isnan(tmp) && tmp != 0.0f) id(scale_gap) = tmp;
+        }
+      }
+      uint8_t data[4];
+      int32_t adc;
+      if (!id(scales_unit).read_bytes(0x00, data, 4)) {
+        id(i2c_ok) = false;
+        ESP_LOGW("scales", "I2C read FAILED");
+        return {};
+      }
+      memcpy(&adc, data, 4);
+      id(i2c_ok) = true;
+      if (id(scale_gap) == 0.0f || !id(bowl_calibrated)) return {};
+
+      float w = (float)(id(empty_bowl_adc) - adc) / id(scale_gap);
+      if (std::isnan(w) || std::isinf(w)) return {};
+      return w;
+    on_value:
+      then:
+        - lambda: |-
+            float thr = id(empty_threshold).state;
+            bool was = id(bowl_is_empty);
+            // histerezis 30g, previne oscilatia in jurul pragului
+            bool now = was ? (x < thr + 30.0f) : (x < thr);
+            if (now != was) {
+              id(bowl_is_empty) = now;
+              if (now) { id(led_red).turn_on();  id(led_blue).turn_off(); }
+              else     { id(led_red).turn_off(); id(led_blue).turn_on();  }
+              id(bowl_empty).publish_state(now);
+              ESP_LOGI("scales", "Stare: %s (%.0fg / thr %.0fg)",
+                       now ? "BOL GOL" : "BOL CU APA", x, thr);
+            }
+
+  - platform: wifi_signal
+    name: "WiFi Signal"
+    update_interval: 60s
+    entity_category: diagnostic
+
+text_sensor:
+  - platform: template
+    name: "Device Status"
+    icon: "mdi:information"
+    entity_category: diagnostic
+    update_interval: 10s
+    lambda: |-
+      if (!id(i2c_ok)) return {"EROARE I2C"};
+      if (id(scale_gap) == 0.0f) return {"EROARE - GAP invalid in unit"};
+      if (!id(bowl_calibrated)) return {"NECALIBRAT - pune bol gol, apasa Tare"};
+      return {"OK"};
+
+number:
+  - platform: template
+    name: "Empty Threshold"
+    id: empty_threshold
+    min_value: 10
+    max_value: 500
+    step: 10
+    initial_value: 30
+    unit_of_measurement: "g"
+    optimistic: true
+    restore_value: true
+    icon: "mdi:tune"
+
+script:
+  # Salveaza ADC-ul curent ca referinta "bol gol". NU scrie in unit (0x50),
+  # pentru ca offsetul unitatii e volatil si se pierde la pana de curent.
+  - id: do_tare
+    mode: single
+    then:
+      - lambda: |-
+          if (id(scale_gap) == 0.0f) {
+            uint8_t g[4];
+            if (id(scales_unit).read_bytes(0x40, g, 4)) {
+              float tmp; memcpy(&tmp, g, 4);
+              if (!std::isnan(tmp) && tmp != 0.0f) id(scale_gap) = tmp;
+            }
+          }
+          uint8_t data[4];
+          if (!id(scales_unit).read_bytes(0x00, data, 4) || id(scale_gap) == 0.0f) {
+            id(i2c_ok) = false;
+            ESP_LOGE("scales", "TARE FAILED - I2C sau GAP indisponibil");
+            return;
+          }
+          int32_t adc; memcpy(&adc, data, 4);
+          id(empty_bowl_adc)  = adc;
+          id(bowl_calibrated) = true;
+          id(bowl_is_empty)   = true;
+          id(bowl_empty).publish_state(true);
+          id(led_red).turn_on(); id(led_blue).turn_off();
+          ESP_LOGI("scales", "TARE: bol gol adc=%d gap=%.3f", (int)adc, id(scale_gap));
+      - delay: 300ms
+      - component.update: water_weight
+
+button:
+  - platform: template
+    name: "Tare"
+    icon: "mdi:scale-balance"
+    on_press:
+      - script.execute: do_tare
+
+  - platform: restart
+    name: "Restart"
+    entity_category: config
+
+binary_sensor:
+  - platform: template
+    name: "Bowl Empty"
+    id: bowl_empty
+    device_class: problem
+    icon: "mdi:water-off"
+
+  # Buton fizic AtomS3 Lite
+  - platform: gpio
+    pin:
+      number: GPIO41
+      inverted: true
+    name: "Button"
+    internal: true
+    filters:
+      - delayed_on: 50ms
+    on_press:
+      - script.execute: do_tare
+
+light:
+  - platform: neopixelbus
+    type: GRB
+    variant: SK6812
+    pin: GPIO35
+    num_leds: 1
+    name: "Status LED"
+    id: status_led
+
+# Secrets necesare în secrets.yaml:
+# wifi_ssid, wifi_password, ap_password, dog_water_scale_api_key, ota_password
