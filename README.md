@@ -46,7 +46,7 @@ The AtomS3 Lite is powered over USB-C. The scale unit gets 5 V through the Grove
 |---|---|
 | Blue | Water in the bowl |
 | Red | Bowl empty (below threshold), or bowl lifted off the scale |
-| Off | Not calibrated yet, or the first seconds after boot |
+| Off | Not calibrated yet, or no reading yet after boot |
 
 The bowl counts as **empty** below *Empty Threshold* (default 30 g, adjustable 10–500 g from Home Assistant). It switches back to **water** only above threshold + 30 g, so the LED doesn't flicker around the limit.
 
@@ -59,12 +59,12 @@ The bowl counts as **empty** below *Empty Threshold* (default 30 g, adjustable 1
 
 If Wi-Fi fails, the device opens its own access point, `Dog-Water-Scale-Fallback`, with a captive portal.
 
-Config validated with ESPHome 2026.11.3.
+Use a current ESPHome; the config is validated and compiled with ESPHome 2026.11.3. If an older version rejects `channel_colors`, replace it with `rgb_order: GRB`. ESPHome also warns that an OTA password costs flash and recommends OTA encryption: the warning is harmless.
 
 ## First use
 
 1. Put the **empty** bowl on the plate.
-2. Wait a few seconds, then press **Tare** in Home Assistant. The LED turns red and **Device Status** shows `OK`.
+2. Wait a few seconds, then press **Tare** in Home Assistant. The LED turns red, and **Device Status** switches to `OK` within 10 seconds.
 3. Fill the bowl. The LED turns blue and **Water Weight** shows the water in grams.
 
 You only do this once; the reference survives reboots and power cuts. After pressing **Tare**, leave the device powered for at least 10 seconds: the reference is written to flash every 10 s. Press **Tare** again only if you change the bowl. The AtomS3 Lite's own button does the same thing, but it's inside the enclosure.
@@ -75,7 +75,7 @@ Entity IDs assume the default `friendly_name: "Dog Water Scale"`.
 
 | Entity | What it is |
 |---|---|
-| `sensor.dog_water_scale_water_weight` | Water in the bowl (g): median of 5 readings, updated every second |
+| `sensor.dog_water_scale_water_weight` | Water in the bowl, in whole grams: median of 5 readings, updated every second |
 | `binary_sensor.dog_water_scale_bowl_empty` | `on` when the bowl is empty (device class `problem`) |
 | `number.dog_water_scale_empty_threshold` | Empty threshold: 10–500 g, default 30 g, kept across reboots |
 | `button.dog_water_scale_tare` | Saves the current reading as the empty bowl |
@@ -86,14 +86,20 @@ Entity IDs assume the default `friendly_name: "Dog Water Scale"`.
 
 ### Device Status
 
-The status texts are in Romanian:
+Updated every 10 seconds.
 
 | Status | Meaning | Fix |
 |---|---|---|
 | `OK` | Calibrated and reading | — |
-| `NECALIBRAT - pune bol gol, apasa Tare` | Not calibrated | Put the empty bowl on, press **Tare** |
-| `EROARE I2C` | The scale unit doesn't answer | Check the Grove cable |
-| `EROARE - GAP invalid in unit` | The unit's calibration factor (register `0x40`) reads 0 | Recalibrate the unit, see the M5Stack docs |
+| `Not calibrated - put the empty bowl on and press Tare` | No empty-bowl reference yet | Put the empty bowl on, press **Tare** |
+| `I2C error - check the Grove cable` | The scale unit doesn't answer | Check the Grove cable |
+| `Error - invalid GAP in scale unit` | The unit's calibration factor (register `0x40`) reads 0 | Recalibrate the unit, see the M5Stack docs |
+
+### Good to know
+
+- **Lifting the bowl** makes Water Weight negative, because the bowl's own weight is missing, and turns the LED red, like an empty bowl.
+- **If the scale unit stops answering,** Water Weight keeps its last value and Device Status shows the I2C error.
+- **Water Weight is rounded to whole grams,** so Home Assistant records a new value only when the weight really changes.
 
 ## How it works
 
@@ -102,8 +108,8 @@ The Unit Mini Scales has its own STM32 with a built-in tare, but that offset is 
 1. Every second it reads the **raw ADC** (register `0x00`, int32).
 2. Once after boot, it reads the unit's calibration factor **GAP** (register `0x40`, float, ADC counts per gram).
 3. **Tare** stores the empty bowl's raw ADC in the ESP32's NVS (`empty_bowl_adc`).
-4. `water = (empty_bowl_adc − adc) / GAP`, followed by a median filter over 5 readings.
-5. The empty / water state, with the 30 g hysteresis, drives the LED and `Bowl Empty`. Five seconds after boot, the LED is set to the current state.
+4. `water = (empty_bowl_adc − adc) / GAP`, followed by a median filter over 5 readings and rounding to whole grams.
+5. The first valid reading after boot sets the LED and `Bowl Empty` straight away. After that, the state changes only across the 30 g hysteresis.
 
 Register addresses and data types match M5Stack's official [M5Unit-Miniscale](https://github.com/m5stack/M5Unit-Miniscale) library.
 

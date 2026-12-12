@@ -1,21 +1,6 @@
 esphome:
   name: dog-water-scale
   friendly_name: "Dog Water Scale"
-  on_boot:
-    priority: -100
-    then:
-      # 5s = 5 esantioane, cat fereastra medianei. Fara asta LED-urile raman
-      # ambele stinse si bowl_empty ramane 'unknown' pana la prima tranzitie reala.
-      - delay: 5s
-      - lambda: |-
-          if (!id(bowl_calibrated)) return;
-          float w = id(water_weight).state;
-          if (std::isnan(w)) return;
-          bool now = w < id(empty_threshold).state;
-          id(bowl_is_empty) = now;
-          id(bowl_empty).publish_state(now);
-          if (now) { id(led_red).turn_on();  id(led_blue).turn_off(); }
-          else     { id(led_red).turn_off(); id(led_blue).turn_on();  }
 
 esp32:
   board: esp32-s3-devkitc-1
@@ -59,8 +44,8 @@ i2c_device:
   i2c_id: bus_a
 
 globals:
-  # ADC-ul brut al bolului gol. Singura referinta. Traieste in NVS-ul ESP32,
-  # nu in RAM-ul unitatii, deci supravietuieste penei de curent.
+  # Raw ADC of the empty bowl: the only reference. Stored in the ESP32's NVS,
+  # not in the scale unit's RAM, so it survives power cuts.
   - id: empty_bowl_adc
     type: int
     restore_value: yes
@@ -71,7 +56,7 @@ globals:
     restore_value: yes
     initial_value: 'false'
 
-  # GAP = counts ADC / gram, citit din flash-ul unitatii (0x40).
+  # GAP = ADC counts per gram, read from the scale unit's flash (register 0x40).
   - id: scale_gap
     type: float
     restore_value: no
@@ -97,8 +82,8 @@ output:
     id: led_blue
 
 sensor:
-  # ADC brut (0x00) nu e afectat de tare-ul volatil al unitatii si nici de
-  # butonul fizic de pe unit. Referinta bolului gol sta in NVS-ul ESP32.
+  # Raw ADC (register 0x00) is not affected by the unit's volatile tare or by
+  # the button on the unit. The empty-bowl reference lives in the ESP32's NVS.
   - platform: template
     name: "Water Weight"
     id: water_weight
@@ -113,6 +98,8 @@ sensor:
           window_size: 5
           send_every: 1
           send_first_at: 1
+      # Whole grams: sensor noise no longer creates a new Home Assistant state every second
+      - round: 0
     lambda: |-
       if (id(scale_gap) == 0.0f) {
         uint8_t g[4];
@@ -140,15 +127,18 @@ sensor:
         - lambda: |-
             float thr = id(empty_threshold).state;
             bool was = id(bowl_is_empty);
-            // histerezis 30g, previne oscilatia in jurul pragului
-            bool now = was ? (x < thr + 30.0f) : (x < thr);
-            if (now != was) {
+            // First valid reading after boot: plain threshold, so the LED and
+            // Bowl Empty are set right away. After that, a 30 g hysteresis
+            // stops the state flickering around the threshold.
+            bool first = !id(bowl_empty).has_state();
+            bool now = first ? (x < thr) : (was ? (x < thr + 30.0f) : (x < thr));
+            if (first || now != was) {
               id(bowl_is_empty) = now;
               if (now) { id(led_red).turn_on();  id(led_blue).turn_off(); }
               else     { id(led_red).turn_off(); id(led_blue).turn_on();  }
               id(bowl_empty).publish_state(now);
-              ESP_LOGI("scales", "Stare: %s (%.0fg / thr %.0fg)",
-                       now ? "BOL GOL" : "BOL CU APA", x, thr);
+              ESP_LOGI("scales", "State: %s (%.0f g, threshold %.0f g)",
+                       now ? "EMPTY" : "WATER", x, thr);
             }
 
   - platform: wifi_signal
@@ -163,9 +153,9 @@ text_sensor:
     entity_category: diagnostic
     update_interval: 10s
     lambda: |-
-      if (!id(i2c_ok)) return {"EROARE I2C"};
-      if (id(scale_gap) == 0.0f) return {"EROARE - GAP invalid in unit"};
-      if (!id(bowl_calibrated)) return {"NECALIBRAT - pune bol gol, apasa Tare"};
+      if (!id(i2c_ok)) return {"I2C error - check the Grove cable"};
+      if (id(scale_gap) == 0.0f) return {"Error - invalid GAP in scale unit"};
+      if (!id(bowl_calibrated)) return {"Not calibrated - put the empty bowl on and press Tare"};
       return {"OK"};
 
 number:
@@ -182,8 +172,8 @@ number:
     icon: "mdi:tune"
 
 script:
-  # Salveaza ADC-ul curent ca referinta "bol gol". NU scrie in unit (0x50),
-  # pentru ca offsetul unitatii e volatil si se pierde la pana de curent.
+  # Saves the current raw ADC as the empty-bowl reference. Nothing is written
+  # to the unit (0x50): the unit's own offset is volatile and lost on a power cut.
   - id: do_tare
     mode: single
     then:
@@ -196,9 +186,13 @@ script:
             }
           }
           uint8_t data[4];
-          if (!id(scales_unit).read_bytes(0x00, data, 4) || id(scale_gap) == 0.0f) {
+          if (!id(scales_unit).read_bytes(0x00, data, 4)) {
             id(i2c_ok) = false;
-            ESP_LOGE("scales", "TARE FAILED - I2C sau GAP indisponibil");
+            ESP_LOGE("scales", "Tare failed: I2C read error");
+            return;
+          }
+          if (id(scale_gap) == 0.0f) {
+            ESP_LOGE("scales", "Tare failed: invalid GAP in scale unit");
             return;
           }
           int32_t adc; memcpy(&adc, data, 4);
@@ -207,7 +201,7 @@ script:
           id(bowl_is_empty)   = true;
           id(bowl_empty).publish_state(true);
           id(led_red).turn_on(); id(led_blue).turn_off();
-          ESP_LOGI("scales", "TARE: bol gol adc=%d gap=%.3f", (int)adc, id(scale_gap));
+          ESP_LOGI("scales", "Tare: empty bowl adc=%d gap=%.3f", (int)adc, id(scale_gap));
       - delay: 300ms
       - component.update: water_weight
 
@@ -229,7 +223,7 @@ binary_sensor:
     device_class: problem
     icon: "mdi:water-off"
 
-  # Buton fizic AtomS3 Lite
+  # AtomS3 Lite's own button: also runs Tare
   - platform: gpio
     pin:
       number: GPIO41
@@ -242,13 +236,13 @@ binary_sensor:
       - script.execute: do_tare
 
 light:
-  - platform: neopixelbus
-    type: GRB
-    variant: SK6812
+  - platform: esp32_rmt_led_strip
+    chipset: SK6812
+    channel_colors: GRB
     pin: GPIO35
     num_leds: 1
     name: "Status LED"
     id: status_led
 
-# Secrets necesare în secrets.yaml:
+# Required in secrets.yaml:
 # wifi_ssid, wifi_password, ap_password, dog_water_scale_api_key, ota_password
