@@ -8,7 +8,7 @@ Smart water bowl for my dog. A 3D-printed enclosure hides an M5Stack load cell u
 - One-tap **Tare** from Home Assistant
 - Survives power cuts: the empty-bowl reference is stored in the ESP32's flash, not in the scale unit
 
-**3D model, print profiles and assembly guide:** MakerWorld (link coming soon)
+**3D model, print profiles and assembly guide:** [MakerWorld](https://makerworld.com/en/models/3804481-smart-dog-cat-water-bowl-scale-ha-parametric). The model is parametric: click **Customize** there to fit your own bowl.
 
 ## Hardware
 
@@ -19,8 +19,8 @@ Smart water bowl for my dog. A 3D-printed enclosure hides an M5Stack load cell u
 | 1 | RGB LED module, common cathode, pins `GND / R / G / B` | I used a [CJMCU module from Optimus Digital](https://www.optimusdigital.ro/ro/optoelectronice-altele/4430-modul-led-rgb-cjmcu.html); any common-cathode RGB module works. Only R and B are used |
 | 3 | Dupont jumper wires, male–female | LED module → AtomS3 Lite bottom header. No soldering |
 | 1 | USB-C cable + 5 V USB power supply | |
-| 2 | Small zip ties | Hold the USB cable in the printed clips |
-| 1 | Water bowl | The enclosure is sized for my bowl, see the MakerWorld page |
+| 2 | Small zip ties | Hold the USB cable in place |
+| 1 | Water bowl with a rim | Rim 100–204 mm. Use **Customize** on MakerWorld to size the enclosure to your bowl |
 
 **Unit Mini Scales only.** The 20 kg Unit Scales (U108) answers on the same I2C address but uses a different register map, so this config won't work with it.
 
@@ -133,12 +133,14 @@ The 2-minute delay ignores short events, like lifting the bowl to refill it.
 
 ## Enclosure
 
-The bowl sits on a plate, and the plate sits on the Unit Mini Scales in the middle of the base. The AtomS3 Lite sits in a holder next to it, the LED module sits against a hole in the wall, and the USB cable leaves through a channel in the floor, held by two printed clips and zip ties. A few dots of hot glue keep the wires in place.
+The enclosure is parametric. On [MakerWorld](https://makerworld.com/en/models/3804481-smart-dog-cat-water-bowl-scale-ha-parametric), click **Customize**, enter three measurements of your bowl (rim diameter, height to the top of the rim, rim lip height) and download a housing and platform that fit it. Supported rims are 100–204 mm; the limits keep platform + bowl + water under the load cell's 5 kg.
 
-I printed mine in Bambu ABS-GF (0.6 mm nozzle, 0.24 mm layers); a PETG profile is planned.
+- The Unit Mini Scales presses onto 4 pins in the housing floor, and the platform plugs onto the top of the scale unit with 4 more pins.
+- The bowl stands on the platform with a 3 mm air gap under its rim, so a full bowl never rests on the housing and always weighs correctly.
+- The AtomS3 Lite sits in a corner holder and the LED module behind a window in the wall. The USB-C cable runs in a groove under the base.
 
-Model, print profiles and assembly guide: **MakerWorld (link coming soon)**
+The Fusion source (`.f3d`) is on MakerWorld too, for changes beyond the Customize parameters. Mine is printed in Bambu ABS-GF; the print profiles, measuring guide and assembly steps are on the MakerWorld page.
 
 ## License
 
-Code: MIT, see [LICENSE](LICENSE). The 3D model's license is on its MakerWorld page.
+Code: MIT, see [LICENSE](LICENSE). The 3D model's license is on its [MakerWorld page](https://makerworld.com/en/models/3804481-smart-dog-cat-water-bowl-scale-ha-parametric).
